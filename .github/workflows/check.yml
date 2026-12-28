@@ -1,0 +1,60 @@
+name: check
+
+# Installs and starts exactly the files that wait on the "staging" branch. Publishes nothing.
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  FILEMIND_DATA_DIR: ${{ github.workspace }}/data
+
+jobs:
+  test:
+    strategy:
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: staging
+      - name: Install (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          Start-Process ./NyxFileApp-win-Setup.exe -ArgumentList '--silent' -Wait
+          "PROGRAM=$env:LOCALAPPDATA/NyxFileApp/current/NyxFile.exe" >> $env:GITHUB_ENV
+      - name: Install (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          sudo installer -pkg NyxFileApp-osx-Setup.pkg -target /
+          sudo chown -R $(whoami) '/Applications/Nyx File.app'
+          'PROGRAM=/Applications/Nyx File.app' >> $env:GITHUB_ENV
+      - name: Install (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y libfuse2t64 xvfb
+          Start-Process Xvfb -ArgumentList ':99', '-screen', '0', '1360x880x24'
+          'DISPLAY=:99' >> $env:GITHUB_ENV
+          Copy-Item NyxFileApp.AppImage $env:RUNNER_TEMP/NyxFile.AppImage
+          chmod +x $env:RUNNER_TEMP/NyxFile.AppImage
+          "PROGRAM=$env:RUNNER_TEMP/NyxFile.AppImage" >> $env:GITHUB_ENV
+      - name: Start
+        run: |
+          $version = (Get-Content VERSION -Raw).Trim()
+          Get-Process NyxFile -ErrorAction Ignore | Stop-Process
+          if (Test-Path data) { Remove-Item data -Recurse }
+          if ($IsMacOS) { open --env "FILEMIND_DATA_DIR=$env:FILEMIND_DATA_DIR" $env:PROGRAM } else { Start-Process $env:PROGRAM }
+          Start-Sleep 25
+          if (-not (Get-Process NyxFile -ErrorAction Ignore)) { throw 'Nyx File does not keep running.' }
+          $log = Get-ChildItem data/logs/* | ForEach-Object { [IO.File]::Open($_, 'Open', 'Read', 'ReadWrite') } | ForEach-Object { [IO.StreamReader]::new($_).ReadToEnd() }
+          $log
+          if ("$log" -notmatch "Nyx File $([regex]::Escape($version)) started") { throw "Version $version did not start." }
+          if ("$log" -match '\[(ERR|FTL)\]') { throw 'The log contains errors.' }
+          Get-Process NyxFile | Stop-Process
